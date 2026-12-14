@@ -37,7 +37,6 @@ jobs:
           npx semantic-release
           ${{ inputs.dry_run && '--dry-run' || '' }}
 
-  # Pilot of CHA-7859: a CycloneDX SBOM on the GitHub release. It must not hold up a release yet.
   # A job of its own, so that the SBOM tool runs without the npm publishing permission.
   sbom:
     name: Attach the SBOM
@@ -64,26 +63,19 @@ jobs:
         if: steps.release.outputs.tag != ''
         with:
           node-version: 24
-      - name: Generate the SBOM
+      - name: Check the version
         if: steps.release.outputs.tag != ''
         env:
           TAG: ${{ steps.release.outputs.tag }}
-        run: |
-          test "$(node -p 'require("./package.json").version')" = "${TAG#v}"
-          # The SBOM tool reads an npm lockfile, which npm builds from yarn.lock in a copy of the project.
-          # The copy has no devDependencies: npm would mark the optional packages of some of them,
-          # such as TypeScript's binaries, as shipped.
-          project="$RUNNER_TEMP/sbom-project"
-          mkdir "$project"
-          cp package.json yarn.lock "$project"
-          cd "$project"
-          node -e 'const f = process.argv[1], p = require(f); delete p.devDependencies; require("fs").writeFileSync(f, JSON.stringify(p, null, 2))' "$project/package.json"
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-          npx --yes @cyclonedx/cyclonedx-npm@7.0.1 --package-lock-only --omit dev \
-            --spec-version 1.6 --mc-type library --output-file "$RUNNER_TEMP/stream-chat-css-${TAG#v}.cdx.json"
+        run: test "$(node -p 'require("./package.json").version')" = "${TAG#v}"
+      - name: Generate the SBOM
+        id: sbom
+        if: steps.release.outputs.tag != ''
+        uses: GetStream/stream-actions-js/sbom@eb117bdbdfd0561e62408684c2fd37b2aacfe866 # main
       - name: Upload the SBOM
         if: steps.release.outputs.tag != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.release.outputs.tag }}
-        run: gh release upload "$TAG" "$RUNNER_TEMP/stream-chat-css-${TAG#v}.cdx.json" --repo "$GITHUB_REPOSITORY" --clobber
+          SBOM: ${{ steps.sbom.outputs.directory }}
+        run: gh release upload "$TAG" "$SBOM"/*.cdx.json --repo "$GITHUB_REPOSITORY" --clobber
